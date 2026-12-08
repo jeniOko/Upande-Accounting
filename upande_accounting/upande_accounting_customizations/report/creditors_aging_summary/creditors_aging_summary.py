@@ -30,6 +30,15 @@ receivable) and adds:
 
   5. group_by  — Group by Currency / Supplier Group: rows sit under a bold
      header per group with a sub-total per currency (aging_utils.group_rows).
+
+  6. show_amount_as  — "Gross Amount" (default) or "Outstanding Amount".
+     Gross shows unpaid Purchase Invoices before withholding; an invoice
+     settled even partly counts at its outstanding amount
+     (aging_utils.apply_gross_amount).
+
+  7. party_type  — filter by payable party type (Supplier, Employee,
+     Shareholder…); Supplier by default, blank shows them all. Draft
+     invoices and the Supplier Group filter only apply to Suppliers.
 """
 
 import frappe
@@ -43,8 +52,10 @@ from erpnext.accounts.utils import get_party_types_from_account_type
 
 from upande_accounting.upande_accounting_customizations.report.aging_utils import (
     add_party_name_column,
+    apply_gross_amount,
     group_rows,
     set_advance_in_party_currency,
+    show_gross,
     sort_by_party,
 )
 
@@ -123,15 +134,45 @@ class CreditorsAgingSummaryReport(AccountsReceivableSummary):
     def get_data(self, args):
         super().get_data(args)
 
-        if self.filters.get("in_party_currency"):
-            set_advance_in_party_currency(self.data, self.party_type, self.filters)
+        if show_gross(self.filters):
+            self._apply_gross_amount()
 
-        if self.filters.get("include_draft"):
+        if self.filters.get("in_party_currency"):
+            party_types = [self.filters.party_type] if self.filters.get("party_type") else self.party_type
+            set_advance_in_party_currency(self.data, party_types, self.filters)
+
+        # Draft Purchase Invoices only ever belong to Suppliers
+        if self.filters.get("include_draft") and self.filters.get("party_type") in (None, "", "Supplier"):
             self._merge_draft_invoices()
 
         sort_by_party(self.data, "Supplier")
         add_party_name_column(self.columns, self.data, "Supplier")
         self.data = group_rows(self.data, self.columns, self.filters)
+
+    def _apply_gross_amount(self):
+        """
+        Show Amount As: Gross Amount — apply aging_utils.apply_gross_amount
+        to the per-invoice rows the summary was built from, then add each
+        row's change onto its supplier's totals.
+        """
+        fields = ["invoiced", "paid", "credit_note", "outstanding", "total_due"] + [
+            f"range{i}" for i in [0, *self.range_numbers]
+        ]
+        before = {id(r): {f: flt(r.get(f)) for f in fields} for r in self.receivables if r}
+
+        apply_gross_amount(self, self.receivables)
+
+        party_rows = {row.party: row for row in self.data}
+        for r in self.receivables:
+            if not r or not r.get("is_gross"):
+                continue
+            row = party_rows.get(r.party)
+            if not row:
+                continue
+            for f in fields:
+                row[f] = flt(row.get(f)) + flt(r.get(f)) - before[id(r)][f]
+            if row.get("remaining_balance") is not None:
+                row.remaining_balance = flt(row.outstanding) - flt(row.get("future_amount"))
 
     # ------------------------------------------------------------------
     # Draft Purchase Invoices
@@ -154,7 +195,9 @@ class CreditorsAgingSummaryReport(AccountsReceivableSummary):
                 due_date,
                 currency,
                 grand_total,
-                base_grand_total
+                base_grand_total,
+                taxes_and_charges_deducted,
+                base_taxes_and_charges_deducted
             FROM `tabPurchase Invoice`
             WHERE docstatus      = 0
               AND company        = %s
@@ -183,6 +226,12 @@ class CreditorsAgingSummaryReport(AccountsReceivableSummary):
                 )
 
             amount = flt(pi.grand_total) if in_party_cur else flt(pi.base_grand_total)
+            if show_gross(self.filters):
+                # A draft has never been paid, so it always shows gross
+                amount += (
+                    flt(pi.taxes_and_charges_deducted) if in_party_cur
+                    else flt(pi.base_taxes_and_charges_deducted)
+                )
 
             entry_date = (
                 (pi.due_date or pi.posting_date)

@@ -16,6 +16,9 @@ Shared helpers for the Debtors / Creditors Aging reports and their summaries.
      receivable/payable account (its billing currency).
 
   3. sort_by_party  — every report lists parties A to Z by name, grouped or not.
+
+  4. apply_gross_amount  — the Creditors reports' "Show Amount As: Gross
+     Amount": unpaid Purchase Invoices show the amount before withholding.
 """
 
 from collections import OrderedDict
@@ -37,24 +40,53 @@ GROUP_BY_FIELDS = {
 }
 
 
+PARTY_NAME_FIELDS = {
+    "Customer": "customer_name",
+    "Supplier": "supplier_name",
+    "Employee": "employee_name",
+    "Shareholder": "title",
+}
+
+
+def get_party_names(rows, default_party_type):
+    """
+    {(party_type, party): display name} for the given rows. Each row's own
+    party_type is used (a payables report can mix Suppliers, Employees and
+    Shareholders), falling back to default_party_type.
+    """
+    by_type = {}
+    for row in rows:
+        if row and row.get("party"):
+            by_type.setdefault(row.get("party_type") or default_party_type, set()).add(row.party)
+
+    names = {}
+    for party_type, parties in by_type.items():
+        name_field = PARTY_NAME_FIELDS.get(party_type)
+        if not name_field:
+            continue
+        for name, label in frappe.get_all(
+            party_type, filters={"name": ("in", list(parties))}, fields=["name", name_field], as_list=1
+        ):
+            names[(party_type, name)] = label
+    return names
+
+
 def sort_by_party(data, party_doctype, date_fields=()):
     """
-    Sort rows A to Z by the party's name (customer_name / supplier_name,
-    falling back to the ID). With date_fields (detailed views), rows are
-    ordered oldest first by those dates and the party name only breaks ties;
-    a row missing a date field (e.g. a Payment Entry has no bill_date) uses
-    its posting_date. Runs before group_rows, which keeps this order inside
-    each group.
+    Sort rows A to Z by the party's name (customer_name / supplier_name /
+    employee_name / shareholder title, falling back to the ID). With
+    date_fields (detailed views), rows are ordered oldest first by those
+    dates and the party name only breaks ties; a row missing a date field
+    (e.g. a Payment Entry has no bill_date) uses its posting_date. Runs
+    before group_rows, which keeps this order inside each group.
     """
-    name_field = "customer_name" if party_doctype == "Customer" else "supplier_name"
-    parties = list({row.get("party") for row in data if row and row.get("party")})
-    names = dict(
-        frappe.get_all(party_doctype, filters={"name": ("in", parties)}, fields=["name", name_field], as_list=1)
-    ) if parties else {}
+    names = get_party_names(data, party_doctype)
 
     def key(row):
         dates = [getdate(row.get(f) or row.get("posting_date") or date.min) for f in date_fields]
-        return (*dates, (names.get(row.get("party")) or row.get("party") or "").casefold())
+        party = row.get("party")
+        name = names.get((row.get("party_type") or party_doctype, party)) or party or ""
+        return (*dates, name.casefold())
 
     data.sort(key=key)
     return data
@@ -62,28 +94,28 @@ def sort_by_party(data, party_doctype, date_fields=()):
 
 def add_party_name_column(columns, data, party_doctype):
     """
-    Fill party_name on every party row and show a Customer / Supplier Name
-    column right after Party whenever any party's ID differs from its name.
-    ERPNext only adds that column when Selling / Buying Settings say "Naming
-    Series", but parties can be series-named regardless of that setting
-    (e.g. CUS00013), and the A to Z order by name is then unreadable.
+    Fill party_name on every party row and show a Party Name column right
+    after Party whenever any party's ID differs from its name. ERPNext only
+    adds that column when Selling / Buying Settings say "Naming Series", but
+    parties can be series-named regardless of that setting (e.g. CUS00013,
+    HR-EMP-00001), and the A to Z order by name is then unreadable.
     """
-    name_field = "customer_name" if party_doctype == "Customer" else "supplier_name"
     rows = [row for row in data if row and row.get("party") and not row.get("bold")]
-    parties = list({row.party for row in rows})
-    names = dict(
-        frappe.get_all(party_doctype, filters={"name": ("in", parties)}, fields=["name", name_field], as_list=1)
-    ) if parties else {}
+    names = get_party_names(rows, party_doctype)
 
     for row in rows:
-        row.party_name = names.get(row.party) or row.get("party_name") or row.party
+        row.party_name = (
+            names.get((row.get("party_type") or party_doctype, row.party)) or row.get("party_name") or row.party
+        )
 
     if any(row.party_name != row.party for row in rows) and not any(
         c["fieldname"] == "party_name" for c in columns
     ):
+        mixed = len({row.get("party_type") or party_doctype for row in rows}) > 1
         idx = next(i for i, c in enumerate(columns) if c["fieldname"] == "party") + 1
         columns.insert(idx, dict(
-            label=_("{0} Name").format(_(party_doctype)), fieldname="party_name", fieldtype="Data", width=250,
+            label=_("Party Name") if mixed else _("{0} Name").format(_(party_doctype)),
+            fieldname="party_name", fieldtype="Data", width=250,
         ))
 
 
@@ -117,7 +149,7 @@ def group_rows(data, columns, filters, label_field="party", group_by_fields=GROU
         if fieldname == "party":
             # Party groups are shown and ordered by name, not ID
             labels[key] = (
-                row.get("customer_name") or row.get("supplier_name") or row.get("party_name") or key
+                row.get("party_name") or row.get("customer_name") or row.get("supplier_name") or key
             )
 
     out = []
@@ -220,3 +252,97 @@ def set_advance_in_party_currency(data, party_type, filters):
         advance = flt(advances.get(row.party))
         row.paid = flt(row.paid) + flt(row.advance) - advance
         row.advance = advance
+
+
+def show_gross(filters):
+    # Gross is the default, also when the filter isn't passed at all (API calls)
+    return (filters.get("show_amount_as") or "Gross Amount") == "Gross Amount"
+
+
+def apply_gross_amount(report, rows):
+    """
+    "Show Amount As: Gross Amount" — a Purchase Invoice nothing has been
+    settled against yet shows the full amount payable before withholding.
+    An invoice settled even partly keeps its outstanding amount.
+
+    "Settled" means any Payment Ledger Entry against the invoice from
+    another voucher (Payment Entry, Journal Entry, debit note) up to the
+    As On Date. The invoice's own withholding line ("TDS Deducted", posted
+    by the invoice against itself) is not a settlement, even though the
+    base report counts it under Paid.
+
+    The gross is derived from the invoice's own totals as a ratio,
+    (net payable + withholding) / net payable, so it stays in whichever
+    currency the row is in (party or company) and applies equally to
+    payment-term rows, whose amounts come from the Payment Schedule.
+
+    `report` is the ReceivablePayableReport the rows came from (for its
+    filters, precision and set_ageing). Rows are changed in place.
+    """
+    candidates = {
+        row.voucher_no for row in rows
+        if row and not row.get("bold") and row.get("voucher_type") == "Purchase Invoice"
+    }
+    if not candidates:
+        return
+
+    invoices = {
+        d.name: d for d in frappe.get_all(
+            "Purchase Invoice",
+            filters={
+                "name": ("in", list(candidates)),
+                "is_return": 0,
+                "taxes_and_charges_deducted": (">", 0),
+            },
+            fields=["name", "taxes_and_charges_deducted", "grand_total", "rounded_total"],
+        )
+    }
+    if not invoices:
+        return
+
+    ple = frappe.qb.DocType("Payment Ledger Entry")
+    settled = {
+        d[0] for d in (
+            frappe.qb.from_(ple)
+            .select(ple.against_voucher_no)
+            .distinct()
+            .where(
+                (ple.against_voucher_type == "Purchase Invoice")
+                & (ple.against_voucher_no.isin(list(invoices)))
+                & (ple.voucher_no != ple.against_voucher_no)
+                & (ple.delinked == 0)
+                & (ple.company == report.filters.company)
+                & (ple.posting_date <= report.filters.report_date)
+            )
+            .run()
+        )
+    }
+
+    for row in rows:
+        if not row or row.get("bold") or row.get("voucher_type") != "Purchase Invoice":
+            continue
+        pi = invoices.get(row.voucher_no)
+        if not pi or pi.name in settled:
+            continue
+        # The schedule and the payable are based on the rounded total when rounding is on
+        net_payable = flt(pi.rounded_total) or flt(pi.grand_total)
+        if net_payable <= 0:
+            continue
+        factor = (net_payable + flt(pi.taxes_and_charges_deducted)) / net_payable
+
+        # A payment-term row's Invoiced is its schedule amount (net of
+        # withholding); a whole-invoice row's Outstanding is the net payable.
+        is_term_row = bool(report.filters.get("based_on_payment_terms") and row.get("payment_term"))
+        net = flt(row.invoiced) if is_term_row else flt(row.outstanding)
+        gross = flt(net * factor, report.currency_precision)
+
+        if row.get("remaining_balance") is not None:
+            row.remaining_balance = flt(row.remaining_balance) + gross - flt(row.outstanding)
+        row.invoiced = gross
+        row.outstanding = gross
+        row.paid = 0.0
+        row.credit_note = 0.0
+        if not is_term_row:
+            row.invoice_grand_total = gross
+        row.is_gross = 1
+        report.set_ageing(row)

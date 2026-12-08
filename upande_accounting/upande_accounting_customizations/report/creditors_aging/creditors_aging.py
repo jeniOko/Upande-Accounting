@@ -28,6 +28,16 @@ Inherits the full ReceivablePayableReport logic from ERPNext and adds:
   6. group_by  — Group by Currency / Supplier / Supplier Group: rows sit under a bold
      header per group with a sub-total per currency (aging_utils.group_rows).
 
+  7. show_amount_as  — "Gross Amount" (default) or "Outstanding Amount".
+     Gross adds the withholding deducted on a Purchase Invoice back onto its
+     row, but only while nothing has been settled against the invoice (no
+     payment, no debit note); once it is even partly settled the row shows
+     its outstanding amount regardless.
+
+  8. party_type  — filter by payable party type (Supplier, Employee,
+     Shareholder…); Supplier by default, blank shows them all. Draft
+     invoices and the Supplier Group filter only apply to Suppliers.
+
 Navigation: "Creditors Aging Summary" button switches to the per-supplier
 summary carrying all filters across.
 """
@@ -39,15 +49,18 @@ from frappe.utils import cint, flt, getdate
 from erpnext.accounts.report.accounts_receivable.accounts_receivable import ReceivablePayableReport
 
 from upande_accounting.upande_accounting_customizations.report.aging_utils import (
+    apply_gross_amount,
     group_rows,
     is_grouped,
+    show_gross,
     sort_by_party,
 )
 
 
 def execute(filters=None):
     filters = frappe._dict(filters or {})
-    filters.party_type = "Supplier"
+    # Blank Party Type = every payable party type (Supplier, Employee, Shareholder…)
+    filters.party_type = filters.get("party_type") or None
     args = {
         "account_type": "Payable",
         "naming_by": ["Buying Settings", "supp_master_name"],
@@ -158,6 +171,9 @@ class CreditorsAgingReport(ReceivablePayableReport):
             return
         super().append_row(row)
         self._set_row_status(row)
+        # Unallocated Payment Entry / Journal Entry credit: highlighted in the JS
+        if not self.is_invoice(row) and flt(row.outstanding) < 0:
+            row.is_advance = 1
 
     # ------------------------------------------------------------------
     # Data
@@ -165,7 +181,10 @@ class CreditorsAgingReport(ReceivablePayableReport):
 
     def get_data(self):
         super().get_data()
-        if self.filters.get("include_draft"):
+        if self.show_gross():
+            apply_gross_amount(self, self.data)
+        # Draft Purchase Invoices only ever belong to Suppliers
+        if self.filters.get("include_draft") and self.filters.party_type in (None, "Supplier"):
             self._append_draft_rows()
         # Oldest first; party name A to Z only breaks ties on the same date
         sort_by_party(self.data, "Supplier", date_fields=("bill_date", "posting_date"))
@@ -174,6 +193,9 @@ class CreditorsAgingReport(ReceivablePayableReport):
             # Group sub-totals are already in the data; Frappe's own total
             # row would add them in a second time.
             self.skip_total_row = 1
+
+    def show_gross(self):
+        return show_gross(self.filters)
 
     def _append_draft_rows(self):
         company      = self.filters.company
@@ -195,11 +217,18 @@ class CreditorsAgingReport(ReceivablePayableReport):
                 "name", "supplier", "posting_date", "due_date",
                 "bill_no", "bill_date",
                 "currency", "grand_total", "base_grand_total",
+                "taxes_and_charges_deducted", "base_taxes_and_charges_deducted",
             ],
         )
 
         for pi in draft_pis:
             amount = flt(pi.grand_total) if in_party_cur else flt(pi.base_grand_total)
+            if self.show_gross():
+                # A draft has never been paid, so it always shows gross
+                amount += (
+                    flt(pi.taxes_and_charges_deducted) if in_party_cur
+                    else flt(pi.base_taxes_and_charges_deducted)
+                )
             supp_currency = (
                 frappe.db.get_value("Supplier", pi.supplier, "default_currency")
                 or self.company_currency

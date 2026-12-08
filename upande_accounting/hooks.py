@@ -66,8 +66,10 @@ doc_events = {
             "upande_accounting.utils.validate_additional_withholding_defaults",
             "upande_accounting.utils.set_withholding_tax_rates",
             "upande_accounting.utils.validate_withholding_in_taxes_table",
+            "upande_accounting.budget_alert.check_budget_on_save",
         ],
         "before_save": "upande_accounting.utils.set_gross_amount",
+        "on_update": "upande_accounting.budget_alert.alert_on_save",
         "on_submit": "upande_accounting.withholding_tax_management.create_wtm_records_for_invoice",
         "on_cancel": "upande_accounting.withholding_tax_management.cancel_wtm_records_for_invoice",
         # "on_submit": "upande_accounting.withholding_tax_register.create_unpaid_wtp_on_submit",
@@ -78,6 +80,21 @@ doc_events = {
             "upande_accounting.utils.sync_is_service_item_on_pi",
             "upande_accounting.utils.sync_tds_from_item_tax_template",
         ],
+        "validate": "upande_accounting.budget_alert.check_budget_on_save",
+        "on_update": "upande_accounting.budget_alert.alert_on_save",
+    },
+    # Budget check on every draft save: Stop blocks, Warn alerts (budget_alert.py)
+    "Material Request": {
+        "validate": "upande_accounting.budget_alert.check_budget_on_save",
+        "on_update": "upande_accounting.budget_alert.alert_on_save",
+    },
+    "Journal Entry": {
+        "validate": "upande_accounting.budget_alert.check_budget_on_save",
+        "on_update": "upande_accounting.budget_alert.alert_on_save",
+    },
+    "Expense Claim": {
+        "validate": "upande_accounting.budget_alert.check_budget_on_save",
+        "on_update": "upande_accounting.budget_alert.alert_on_save",
     },
     "Payment Entry": {
         "on_submit": "upande_accounting.withholding_tax_management.on_payment_entry_submit",
@@ -112,9 +129,12 @@ doctype_js = {
     "Bank Clearance": "public/js/bank_clearance.js",
     "Cost Center": "public/js/cost_center.js",
     "Item": "public/js/item.js",
-    "Journal Entry": "public/js/journal_entry.js",
+    "Expense Claim": "public/js/budget_alert.js",
+    "Journal Entry": ["public/js/journal_entry.js", "public/js/budget_alert.js"],
+    "Material Request": "public/js/budget_alert.js",
     "Payment Entry": "public/js/payment_entry.js",
-    "Purchase Invoice": "public/js/purchase_invoice.js",
+    "Purchase Invoice": ["public/js/purchase_invoice.js", "public/js/budget_alert.js"],
+    "Purchase Order": "public/js/budget_alert.js",
     "Withholding Tax Management": "public/js/withholding_tax_management.js",
 }
 # doctype_list_js = {"doctype" : "public/js/doctype_list.js"}

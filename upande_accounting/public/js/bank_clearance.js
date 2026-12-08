@@ -1,9 +1,15 @@
-// Bank Clearance: the Cheque / Reference No column can be corrected to what
-// the bank shows. Changing it rewrites the reference on the Payment Entry /
-// Journal Entry and reposts its ledger (upande_accounting/bank_clearance.py),
+// Bank Clearance: the Reference No and Reference Date columns can be corrected
+// to what the bank shows. Changing them rewrites the reference on the Payment
+// Entry / Journal Entry and reposts its ledger (upande_accounting/bank_clearance.py),
 // so the user confirms those changes before they are applied.
 
 const REFERENCE_EDITABLE = ["Payment Entry", "Journal Entry"];
+
+// Row field -> hidden field holding the value as loaded
+const REFERENCE_FIELDS = [
+    { fieldname: "cheque_number", original: "custom_original_reference_no", label: __("Reference No") },
+    { fieldname: "cheque_date", original: "custom_original_reference_date", label: __("Reference Date") },
+];
 
 frappe.ui.form.on("Bank Clearance", {
     refresh(frm) {
@@ -16,14 +22,30 @@ frappe.ui.form.on("Bank Clearance", {
     },
 });
 
+function normalise(fieldname, value) {
+    return fieldname === "cheque_date" ? value || "" : (value || "").trim();
+}
+
+function display(fieldname, value) {
+    if (!value) return "-";
+    return fieldname === "cheque_date" ? frappe.datetime.str_to_user(value) : value;
+}
+
+// [{ row, fields: [{ label, fieldname, old, new }] }] for rows the user changed
 function get_reference_changes(frm) {
-    return (frm.doc.payment_entries || []).filter((row) => {
-        const original = (row.custom_original_reference_no || "").trim();
-        return (
-            REFERENCE_EDITABLE.includes(row.payment_document) &&
-            (row.cheque_number || "").trim() !== original
-        );
-    });
+    return (frm.doc.payment_entries || [])
+        .filter((row) => REFERENCE_EDITABLE.includes(row.payment_document))
+        .map((row) => ({
+            row,
+            fields: REFERENCE_FIELDS.filter(
+                (f) => normalise(f.fieldname, row[f.fieldname]) !== normalise(f.fieldname, row[f.original])
+            ).map((f) => ({
+                ...f,
+                old: normalise(f.fieldname, row[f.original]),
+                new: normalise(f.fieldname, row[f.fieldname]),
+            })),
+        }))
+        .filter((change) => change.fields.length);
 }
 
 function confirm_and_update(frm) {
@@ -33,17 +55,22 @@ function confirm_and_update(frm) {
         return;
     }
 
+    const esc = frappe.utils.escape_html;
     const lines = changes
-        .map(
-            (row) =>
-                `<li>${frappe.utils.escape_html(row.payment_entry)}: ` +
-                `<s>${frappe.utils.escape_html(row.custom_original_reference_no || "-")}</s> &rarr; ` +
-                `<b>${frappe.utils.escape_html((row.cheque_number || "").trim() || "-")}</b></li>`
-        )
+        .map(({ row, fields }) => {
+            const details = fields
+                .map(
+                    (f) =>
+                        `${esc(f.label)}: <s>${esc(display(f.fieldname, f.old))}</s> &rarr; ` +
+                        `<b>${esc(display(f.fieldname, f.new))}</b>`
+                )
+                .join("<br>");
+            return `<li>${esc(row.payment_entry)}<br>${details}</li>`;
+        })
         .join("");
 
     frappe.confirm(
-        __("These references will be changed on the voucher and its accounting ledger reposted:") +
+        __("These reference details will be changed on the voucher and its accounting ledger reposted:") +
             `<ul style="margin-top:8px">${lines}</ul>`,
         () => update_clearance_date(frm)
     );

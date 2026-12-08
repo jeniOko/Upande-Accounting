@@ -139,6 +139,7 @@ function get_dimensional_budget_filters() {
 				{ value: "", label: "" },
 				{ value: "Income", label: __("Income") },
 				{ value: "Expense", label: __("Expense") },
+				{ value: "Asset", label: __("Asset") },
 			],
 		},
 		{

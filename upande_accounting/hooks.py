@@ -134,8 +134,9 @@ doctype_js = {
     "Journal Entry": ["public/js/journal_entry.js", "public/js/budget_alert.js"],
     "Material Request": "public/js/budget_alert.js",
     "Payment Entry": "public/js/payment_entry.js",
-    "Purchase Invoice": ["public/js/purchase_invoice.js", "public/js/budget_alert.js"],
-    "Purchase Order": "public/js/budget_alert.js",
+    "Purchase Invoice": ["public/js/purchase_invoice.js", "public/js/budget_alert.js", "public/js/rate_check.js"],
+    "Purchase Order": ["public/js/budget_alert.js", "public/js/rate_check.js"],
+    "Purchase Receipt": "public/js/rate_check.js",
     "Withholding Tax Management": "public/js/withholding_tax_management.js",
 }
 # doctype_list_js = {"doctype" : "public/js/doctype_list.js"}
@@ -267,6 +268,9 @@ doctype_js = {
 extend_doctype_class = {
     "Bank Clearance": "upande_accounting.bank_clearance.BankClearanceMixin",
     "Budget": "upande_accounting.budget_account.BudgetMixin",
+    "Purchase Order": "upande_accounting.rate_check.RateCheckMixin",
+    "Purchase Receipt": "upande_accounting.rate_check.RateCheckMixin",
+    "Purchase Invoice": "upande_accounting.rate_check.RateCheckMixin",
     "Report": "upande_accounting.budget_variance.ReportMixin",
 }
 # extend_doctype_class = {

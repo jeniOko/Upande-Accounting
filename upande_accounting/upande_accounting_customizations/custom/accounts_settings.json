@@ -35,6 +35,21 @@
    "property": "show_description_on_click",
    "property_type": "Check",
    "value": "1"
+  },
+  {
+   "creation": "2026-12-09 00:00:00.000000",
+   "doc_type": "Accounts Settings",
+   "docstatus": 0,
+   "doctype_or_field": "DocField",
+   "field_name": "role_allowed_to_over_bill",
+   "modified": "2026-12-09 00:00:00.000000",
+   "modified_by": "Administrator",
+   "module": "Upande Accounting Customizations",
+   "name": "Accounts Settings-role_allowed_to_over_bill-depends_on",
+   "owner": "Administrator",
+   "property": "depends_on",
+   "property_type": "Data",
+   "value": ""
   }
  ],
  "sync_on_migrate": 1

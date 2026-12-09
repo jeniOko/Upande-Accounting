@@ -59,6 +59,29 @@ def safe_div(a, b):
 	return a / b if b else None
 
 
+def not_scrap_condition(alias):
+	"""
+	SQL condition leaving out scrap rows of a Stock Entry. ERPNext v16 replaced
+	the Stock Entry Detail "is_scrap_item" check with a Type field
+	(secondary_item_type: Co-Product / By-Product / Scrap / Additional Finished
+	Good) and migrated old scrap rows to valuation_type "Valuation Rate".
+	Scrap and By-Product rows are left out; Co-Products and Additional
+	Finished Goods are real production. Built from the columns the site
+	actually has, so it works before and after that change.
+	"""
+	conditions = []
+	if frappe.db.has_column("Stock Entry Detail", "secondary_item_type"):
+		conditions.append(f"ifnull({alias}.secondary_item_type, '') not in ('Scrap', 'By-Product')")
+		if frappe.db.has_column("Stock Entry Detail", "valuation_type"):
+			# Legacy scrap rows the v16 patch converted: no Type, valued at Valuation Rate
+			conditions.append(
+				f"not (ifnull({alias}.secondary_item_type, '') = '' and ifnull({alias}.valuation_type, '') = 'Valuation Rate')"
+			)
+	elif frappe.db.has_column("Stock Entry Detail", "is_scrap_item"):
+		conditions.append(f"ifnull({alias}.is_scrap_item, 0) = 0")
+	return " and ".join(conditions) or "1 = 1"
+
+
 class ProductCostAnalysis:
 	def __init__(self, filters):
 		self.filters = filters
@@ -252,6 +275,7 @@ class ProductCostAnalysis:
 		values["items"] = tuple(self.items)
 		values["entry_types"] = tuple({i.entry_type for i in self.items.values()})
 		dims = self.dimension_conditions("sed", "Stock Entry Detail", values, "prod")
+		not_scrap = not_scrap_condition("sed")
 		for r in frappe.db.sql(
 			f"""
 			select sed.item_code, se.stock_entry_type, date_format(se.posting_date, '%%Y-%%m') as month,
@@ -263,7 +287,7 @@ class ProductCostAnalysis:
 				and se.stock_entry_type in %(entry_types)s
 				and sed.item_code in %(items)s
 				and ifnull(sed.t_warehouse, '') != ''
-				and ifnull(sed.is_scrap_item, 0) = 0
+				and {not_scrap}
 				{dims}
 			group by sed.item_code, se.stock_entry_type, month
 			""",
@@ -368,6 +392,7 @@ class ProductCostAnalysis:
 		values["items"] = tuple(self.items)
 		values["entry_types"] = tuple(entry_types)
 		dims = self.dimension_conditions("sed", "Stock Entry Detail", values, "chain")
+		not_scrap = not_scrap_condition("sed")
 		rows = frappe.db.sql(
 			f"""
 			select sed.parent, sed.item_code, se.stock_entry_type,
@@ -380,7 +405,7 @@ class ProductCostAnalysis:
 				and se.posting_date between %(from_date)s and %(to_date)s
 				and se.stock_entry_type in %(entry_types)s
 				and sed.item_code in %(items)s
-				and ifnull(sed.is_scrap_item, 0) = 0
+				and {not_scrap}
 				and (ifnull(sed.t_warehouse, '') = '' or (1 = 1 {dims}))
 				and exists (
 					select 1 from `tabStock Entry Detail` c
